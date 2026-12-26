@@ -108,6 +108,7 @@
     $('#auth-view').hidden = true;
     $('#app-view').hidden = false;
     $('#settings-password-section').hidden = false;
+    window.scrollTo(0, 0);
     const hashTab = (location.hash || '#overview').replace('#', '');
     const validTabs = ['overview', 'vpn', 'services', 'logs', 'network', 'terminal'];
     switchTab(validTabs.includes(hashTab) ? hashTab : 'overview');
