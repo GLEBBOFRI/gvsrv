@@ -349,6 +349,7 @@ DEFAULT_DNS_POLICIES: dict[str, list[str]] = {
 
 DEFAULT_PINNED_RULES: list[str] = [
     "DOMAIN,api.github.com,DIRECT",
+    f"DOMAIN,home.detron.ru,{MAIN_PROXY_PLACEHOLDER}",
     f"DOMAIN,study.detron.ru,{MAIN_PROXY_PLACEHOLDER}",
     f"DOMAIN,gvsrv-api.detron.ru,{MAIN_PROXY_PLACEHOLDER}",
     f"DOMAIN,gvsrv.detron.ru,{MAIN_PROXY_PLACEHOLDER}",

@@ -29,7 +29,7 @@ CURATED_SERVICES: dict[str, dict[str, Any]] = {
     },
     "gvsrv-tunnel": {
         "title": "GV.srv Tunnel",
-        "desc": "Cloudflare Tunnel (api.gvsrv.detron.ru + study.detron.ru)",
+        "desc": "Cloudflare Tunnel (gvsrv-api + study + home.detron.ru)",
         "category": "apps",
         "tunnel_file": "/mnt/storage/apps/gvsrv/data/tunnel_url.txt",
         "protected": True,
@@ -39,6 +39,12 @@ CURATED_SERVICES: dict[str, dict[str, Any]] = {
         "desc": "Личный учебный кабинет ИТМО (study.detron.ru)",
         "category": "apps",
         "port": 8096,
+    },
+    "gvhome": {
+        "title": "GV.home",
+        "desc": "Умный дом, Яндекс/Алиса и Wake-on-LAN ПК (home.detron.ru)",
+        "category": "apps",
+        "port": 8097,
     },
     "ghostlog": {
         "title": "GhostLog",
@@ -261,6 +267,15 @@ def get_active_tunnels() -> list[dict[str, Any]]:
             "local_port": 8096,
             "url": "https://study.detron.ru",
             "public_domain": "https://study.detron.ru",
+            "gist_id": "",
+        },
+        {
+            "id": "gvhome",
+            "title": "GV.home Умный дом",
+            "service": "gvhome",
+            "local_port": 8097,
+            "url": "https://home.detron.ru",
+            "public_domain": "https://home.detron.ru",
             "gist_id": "",
         },
         {

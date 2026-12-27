@@ -66,7 +66,7 @@ class Settings:
 
         raw_origins = os.getenv(
             "ALLOWED_ORIGINS",
-            "https://gvsrv.detron.ru,https://study.detron.ru,https://gvsrv-api.detron.ru,"
+            "https://gvsrv.detron.ru,https://study.detron.ru,https://home.detron.ru,https://gvsrv-api.detron.ru,"
             "https://glebbofri.github.io,"
             "http://192.168.1.1:8095,http://127.0.0.1:8095,http://localhost:8095,"
             "http://127.0.0.1:8080,http://localhost:8080",
