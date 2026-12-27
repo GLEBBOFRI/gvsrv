@@ -16,7 +16,7 @@ from . import logs as logs_mod
 from . import services as services_mod
 from . import terminal as terminal_mod
 from . import vpn as vpn_mod
-from .auth import AuthDep, auth_manager
+from .auth import AuthDep, auth_manager, clear_sso_cookie, set_sso_cookie
 from .config import hash_password, settings, verify_password
 from .telemetry import get_lan_clients, get_top_processes, telemetry
 
@@ -41,9 +41,9 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.ALLOWED_ORIGINS,
-    allow_credentials=False,
+    allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Accept"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "X-GV-Auth"],
     max_age=86400,
 )
 
@@ -64,7 +64,18 @@ async def security_headers_middleware(request: Request, call_next):
 class LoginBody(BaseModel):
     username: str = Field(..., min_length=1, max_length=64)
     password: str = Field(..., min_length=1, max_length=256)
-    remember: bool = False
+    remember: bool = True
+
+
+class SsoVerifyBody(BaseModel):
+    token: str = Field(..., min_length=1, max_length=2048)
+
+
+class SsoLoginBody(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=256)
+    remember: bool = True
+    client_ip: str = "127.0.0.1"
 
 
 class PasswordChangeBody(BaseModel):
@@ -117,6 +128,15 @@ class ConfirmBody(BaseModel):
     confirm: bool = False
 
 
+def _require_loopback(request: Request) -> None:
+    host = request.client.host if request.client else ""
+    if host not in ("127.0.0.1", "::1"):
+        raise HTTPException(status_code=403, detail="Loopback only.")
+    # Reject requests forwarded from Cloudflare/external proxy even over localhost
+    if request.headers.get("cf-ray") or request.headers.get("cf-connecting-ip"):
+        raise HTTPException(status_code=403, detail="Direct loopback only.")
+
+
 # ---------- Public Health & Auth ----------
 
 @app.get("/api/health")
@@ -125,10 +145,12 @@ async def api_health():
 
 
 @app.post("/api/auth/login")
-async def api_login(body: LoginBody, request: Request):
-    return await auth_manager.authenticate(
+async def api_login(body: LoginBody, request: Request, response: Response):
+    res = await auth_manager.authenticate(
         request, body.username, body.password, body.remember
     )
+    set_sso_cookie(response, request, res["token"], remember=body.remember)
+    return res
 
 
 @app.get("/api/auth/me")
@@ -142,19 +164,30 @@ async def api_me(session: dict[str, Any] = AuthDep):
 
 
 @app.post("/api/auth/logout")
-async def api_logout(session: dict[str, Any] = AuthDep):
+async def api_logout(
+    request: Request, response: Response, session: dict[str, Any] = AuthDep
+):
     auth_manager.revoke_token(session)
+    clear_sso_cookie(response, request)
     return {"ok": True}
 
 
 @app.post("/api/auth/logout-all")
-async def api_logout_all(_: dict[str, Any] = AuthDep):
+async def api_logout_all(
+    request: Request, response: Response, _: dict[str, Any] = AuthDep
+):
     auth_manager.bump_epoch()
+    clear_sso_cookie(response, request)
     return {"ok": True}
 
 
 @app.post("/api/auth/password")
-async def api_change_password(body: PasswordChangeBody, _: dict[str, Any] = AuthDep):
+async def api_change_password(
+    body: PasswordChangeBody,
+    request: Request,
+    response: Response,
+    _: dict[str, Any] = AuthDep,
+):
     if not verify_password(body.current_password, settings.AUTH_PASSWORD_HASH):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -164,12 +197,48 @@ async def api_change_password(body: PasswordChangeBody, _: dict[str, Any] = Auth
     settings.update_env_var("AUTH_PASSWORD_HASH", new_hash)
     auth_manager.bump_epoch()
     token, exp = auth_manager.issue_token(settings.AUTH_USER, remember=True)
+    set_sso_cookie(response, request, token, remember=True)
     return {
         "ok": True,
         "token": token,
         "expires_at": exp,
         "message": "Пароль обновлён, все старые сессии завершены.",
     }
+
+
+# ---------- Loopback-Only SSO Endpoints for Sibling Apps (GV.study) ----------
+
+@app.post("/api/sso/verify")
+async def api_sso_verify(body: SsoVerifyBody, request: Request):
+    _require_loopback(request)
+    payload = auth_manager.verify_token(body.token)
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid or expired SSO token.")
+    return {
+        "ok": True,
+        "username": payload.get("sub"),
+        "expires_at": payload.get("exp"),
+    }
+
+
+@app.post("/api/sso/login")
+async def api_sso_login(body: SsoLoginBody, request: Request):
+    _require_loopback(request)
+    return await auth_manager.authenticate_ip(
+        body.client_ip or "127.0.0.1",
+        body.username,
+        body.password,
+        body.remember,
+    )
+
+
+@app.post("/api/sso/logout")
+async def api_sso_logout(body: SsoVerifyBody, request: Request):
+    _require_loopback(request)
+    payload = auth_manager.verify_token(body.token)
+    if payload:
+        auth_manager.revoke_token(payload)
+    return {"ok": True}
 
 
 @app.post("/api/terminal/ticket")

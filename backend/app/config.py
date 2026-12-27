@@ -66,13 +66,17 @@ class Settings:
 
         raw_origins = os.getenv(
             "ALLOWED_ORIGINS",
-            "https://gvsrv.detron.ru,https://glebbofri.github.io,"
+            "https://gvsrv.detron.ru,https://study.detron.ru,https://api.gvsrv.detron.ru,"
+            "https://glebbofri.github.io,"
             "http://192.168.1.1:8095,http://127.0.0.1:8095,http://localhost:8095,"
             "http://127.0.0.1:8080,http://localhost:8080",
         )
         self.ALLOWED_ORIGINS: list[str] = [
             o.strip().rstrip("/") for o in raw_origins.split(",") if o.strip()
         ]
+        self.SSO_COOKIE_NAME: str = os.getenv("SSO_COOKIE_NAME", "gv_sso").strip() or "gv_sso"
+        self.SSO_COOKIE_DOMAIN: str = os.getenv("SSO_COOKIE_DOMAIN", ".detron.ru").strip()
+        self.PUBLIC_API_URL: str = os.getenv("PUBLIC_API_URL", "").strip().rstrip("/")
 
         self.DATA_DIR: Path = Path(os.getenv("DATA_DIR", str(BACKEND_DIR / "data")))
         self.FRONTEND_DIR: Path = Path(
@@ -120,6 +124,8 @@ class Settings:
         self.SESSION_SECRET = generated
 
     def get_tunnel_url(self) -> str:
+        if self.PUBLIC_API_URL:
+            return self.PUBLIC_API_URL
         try:
             if self.TUNNEL_URL_FILE.is_file():
                 url = self.TUNNEL_URL_FILE.read_text(encoding="utf-8").strip()

@@ -103,7 +103,7 @@
           </label>
           <label class="check-row">
             <input id="login-remember" type="checkbox" checked />
-            <span>Запомнить устройство на 7 дней</span>
+            <span>Запомнить на 7 дней (GV.srv + GV.study)</span>
           </label>
           <div id="login-error" class="inline-error" hidden></div>
           <button id="login-submit" type="submit" class="pill wide">
@@ -130,6 +130,7 @@
             <a href="#logs" data-tab="logs">Логи</a>
             <a href="#network" data-tab="network">Сеть</a>
             <a href="#terminal" data-tab="terminal">Терминал</a>
+            <a href="https://study.detron.ru" class="external-nav" title="Перейти в GV.study без повторного входа">Учёба ↗</a>
           </nav>
 
           <div class="header-actions">
@@ -701,9 +702,9 @@
     <!-- Toast container -->
     <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
-    <script src="js/api.js"></script>
-    <script src="js/terminal.js"></script>
-    <script src="js/vpn.js"></script>
-    <script src="js/app.js"></script>
+    <script src="js/api.js?v=3"></script>
+    <script src="js/terminal.js?v=3"></script>
+    <script src="js/vpn.js?v=3"></script>
+    <script src="js/app.js?v=3"></script>
   </body>
 </html>

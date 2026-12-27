@@ -244,7 +244,7 @@
     }
   }
 
-  all('#main-nav a').forEach((a) => {
+  all('#main-nav a[data-tab]').forEach((a) => {
     a.addEventListener('click', (e) => {
       e.preventDefault();
       switchTab(a.dataset.tab);
@@ -727,13 +727,17 @@
   // ---------- Bootstrap ----------
   async function boot() {
     await api.resolveEndpoint(false);
-    if (api.token && api.baseUrl) {
+    if (api.baseUrl) {
       try {
-        await api.get('/api/auth/me');
-        await showApp();
-        return;
+        // Checks either localStorage Bearer token OR shared HttpOnly gv_sso cookie (Domain=.detron.ru)
+        const me = await api.request('/api/auth/me', { method: 'GET', noAuth: !api.token });
+        if (me && me.username) {
+          api.setUsername(me.username);
+          await showApp();
+          return;
+        }
       } catch {
-        // invalid token -> login screen
+        // not logged in yet -> show login screen
       }
     }
     await showAuth();

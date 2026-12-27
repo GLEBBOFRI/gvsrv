@@ -146,14 +146,22 @@
     return null;
   }
 
+  const NAMED_API_URL = 'https://api.gvsrv.detron.ru';
+
   function isSelfHostedOrigin() {
     const h = window.location.hostname;
     return (
       h === '192.168.1.1' ||
       h === '127.0.0.1' ||
       h === 'localhost' ||
-      h.endsWith('.trycloudflare.com')
+      h.endsWith('.trycloudflare.com') ||
+      h === 'api.gvsrv.detron.ru'
     );
+  }
+
+  function isDetronOrigin() {
+    const h = window.location.hostname;
+    return h === 'detron.ru' || h.endsWith('.detron.ru');
   }
 
   class ApiClient {
@@ -209,7 +217,7 @@
     async resolveEndpoint(forceGist = false) {
       if (this._resolving) return this._resolving;
       this._resolving = (async () => {
-        this._emitState(this.baseUrl ? 'reconnecting' : 'checking', 'Поиск активного туннеля...');
+        this._emitState(this.baseUrl ? 'reconnecting' : 'checking', 'Подключение к серверу...');
 
         // 1. Custom override
         if (this.customUrl) {
@@ -224,9 +232,9 @@
           return '';
         }
 
-        // 2. Direct self-hosted origin (LAN 192.168.1.1:8095 / localhost / direct trycloudflare)
+        // 2. Direct self-hosted origin (LAN 192.168.1.1:8095 / localhost / direct tunnel)
         if (!forceGist && isSelfHostedOrigin()) {
-          const res = await probeHealth(window.location.origin, 3000);
+          const res = await probeHealth(window.location.origin, 2500);
           if (res.ok) {
             this.baseUrl = window.location.origin;
             this.latencyMs = res.ms;
@@ -235,10 +243,22 @@
           }
         }
 
-        // 3. Cached tunnel URL (fast path — avoids GitHub API call)
+        // 3. Fast permanent Named Cloudflare Tunnel (zero Gist delay, enables Domain=.detron.ru SSO!)
+        if (isDetronOrigin() || !forceGist) {
+          const res = await probeHealth(NAMED_API_URL, 3500);
+          if (res.ok) {
+            this.baseUrl = NAMED_API_URL;
+            this.latencyMs = res.ms;
+            localStorage.setItem(LS_CACHED_URL, NAMED_API_URL);
+            this._emitState('online', `Туннель активен · ${res.ms} мс`);
+            return this.baseUrl;
+          }
+        }
+
+        // 4. Cached fallback URL (if still running Quick Tunnel)
         const cached = (localStorage.getItem(LS_CACHED_URL) || '').trim();
-        if (!forceGist && cached) {
-          const res = await probeHealth(cached, 3800);
+        if (!forceGist && cached && cached !== NAMED_API_URL) {
+          const res = await probeHealth(cached, 3500);
           if (res.ok) {
             this.baseUrl = cached;
             this.latencyMs = res.ms;
@@ -247,7 +267,7 @@
           }
         }
 
-        // 4. Fresh Gist lookup
+        // 5. Fallback Gist lookup
         const gistInfo = await fetchGistEndpoint();
         if (gistInfo && gistInfo.url) {
           const res = await probeHealth(gistInfo.url, 6000);
@@ -258,11 +278,11 @@
             this._emitState('online', `Туннель активен · ${res.ms} мс`);
             return this.baseUrl;
           }
-          this._emitState('offline', 'Туннель из Gist временно не отвечает — переподключается...');
+          this._emitState('offline', 'Туннель временно не отвечает — переподключается...');
           return '';
         }
 
-        this._emitState('offline', 'Не удалось получить адрес туннеля из Gist.');
+        this._emitState('offline', 'Не удалось подключиться к серверу.');
         return '';
       })();
 
@@ -283,6 +303,7 @@
 
       const doFetch = async () => {
         const headers = new Headers(options.headers || {});
+        headers.set('X-GV-Auth', '1');
         if (this.token && !options.noAuth) {
           headers.set('Authorization', `Bearer ${this.token}`);
         }
@@ -292,6 +313,7 @@
         const resp = await fetch(`${this.baseUrl}${path}`, {
           method: options.method || 'GET',
           headers,
+          credentials: 'include',
           body:
             options.json !== undefined
               ? JSON.stringify(options.json)

@@ -10,7 +10,7 @@ import time
 from collections import defaultdict, deque
 from typing import Any
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, Response, status
 
 from .config import settings, verify_password
 
@@ -20,6 +20,7 @@ LOCKOUT_SECONDS = 900
 DEFAULT_TTL_SECONDS = 24 * 3600
 REMEMBER_TTL_SECONDS = 7 * 24 * 3600
 WS_TICKET_TTL_SECONDS = 30
+MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 def _b64u_encode(data: bytes) -> str:
@@ -49,7 +50,7 @@ class AuthManager:
         return 1
 
     def bump_epoch(self) -> None:
-        """Invalidate all previously issued tokens (e.g., on password change or logout-all)."""
+        """Invalidate all previously issued tokens across gvsrv & study."""
         self._token_epoch += 1
         try:
             self._epoch_file.write_text(str(self._token_epoch), encoding="utf-8")
@@ -99,7 +100,7 @@ class AuthManager:
         ).digest()
         return _b64u_encode(sig)
 
-    def issue_token(self, username: str, remember: bool = False) -> tuple[str, int]:
+    def issue_token(self, username: str, remember: bool = True) -> tuple[str, int]:
         now = int(time.time())
         ttl = REMEMBER_TTL_SECONDS if remember else DEFAULT_TTL_SECONDS
         payload = {
@@ -167,10 +168,9 @@ class AuthManager:
             return None
         return username
 
-    async def authenticate(
-        self, request: Request, username: str, password: str, remember: bool
+    async def authenticate_ip(
+        self, ip: str, username: str, password: str, remember: bool
     ) -> dict[str, Any]:
-        ip = self.client_ip(request)
         locked = self.check_lockout(ip)
         if locked > 0:
             raise HTTPException(
@@ -210,10 +210,62 @@ class AuthManager:
             "token": token,
             "username": settings.AUTH_USER,
             "expires_at": exp,
+            "remember": remember,
         }
+
+    async def authenticate(
+        self, request: Request, username: str, password: str, remember: bool
+    ) -> dict[str, Any]:
+        return await self.authenticate_ip(
+            self.client_ip(request), username, password, remember
+        )
 
 
 auth_manager = AuthManager()
+
+
+def _cookie_scope(request: Request) -> tuple[str | None, bool]:
+    """Return (domain, secure) for the shared SSO cookie based on request host/scheme."""
+    host = (request.headers.get("host") or "").split(":", 1)[0].lower()
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").lower()
+    is_https = proto == "https" or host.endswith(".detron.ru") or host.endswith(".trycloudflare.com")
+    dom = settings.SSO_COOKIE_DOMAIN.lstrip(".")
+    if dom and (host == dom or host.endswith("." + dom)):
+        return f".{dom}", True
+    return None, is_https
+
+
+def set_sso_cookie(
+    response: Response, request: Request, token: str, remember: bool = True
+) -> None:
+    domain, secure = _cookie_scope(request)
+    kwargs: dict[str, Any] = {
+        "key": settings.SSO_COOKIE_NAME,
+        "value": token,
+        "path": "/",
+        "httponly": True,
+        "secure": secure,
+        "samesite": "lax",
+    }
+    if domain:
+        kwargs["domain"] = domain
+    if remember:
+        kwargs["max_age"] = REMEMBER_TTL_SECONDS
+    response.set_cookie(**kwargs)
+
+
+def clear_sso_cookie(response: Response, request: Request) -> None:
+    domain, secure = _cookie_scope(request)
+    kwargs: dict[str, Any] = {
+        "key": settings.SSO_COOKIE_NAME,
+        "path": "/",
+        "httponly": True,
+        "secure": secure,
+        "samesite": "lax",
+    }
+    if domain:
+        kwargs["domain"] = domain
+    response.delete_cookie(**kwargs)
 
 
 def extract_bearer(request: Request) -> str:
@@ -224,14 +276,36 @@ def extract_bearer(request: Request) -> str:
 
 
 async def require_auth(request: Request) -> dict[str, Any]:
-    token = extract_bearer(request)
-    payload = auth_manager.verify_token(token)
-    if not payload:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Требуется авторизация.",
-        )
-    return payload
+    bearer = extract_bearer(request)
+    if bearer:
+        payload = auth_manager.verify_token(bearer)
+        if payload:
+            return payload
+
+    cookie_tok = request.cookies.get(settings.SSO_COOKIE_NAME, "").strip()
+    if cookie_tok:
+        payload = auth_manager.verify_token(cookie_tok)
+        if payload:
+            # Defense-in-depth CSRF check for cookie-authenticated state-changing calls
+            if request.method.upper() in MUTATING_METHODS:
+                origin = (request.headers.get("origin") or "").rstrip("/")
+                has_hdr = request.headers.get("x-gv-auth") == "1"
+                if origin and origin not in settings.ALLOWED_ORIGINS:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Недопустимый Origin.",
+                    )
+                if not origin and not has_hdr:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Отсутствует заголовок авторизации.",
+                    )
+            return payload
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Требуется авторизация.",
+    )
 
 
 AuthDep = Depends(require_auth)

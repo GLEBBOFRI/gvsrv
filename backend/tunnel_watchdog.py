@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cloudflare Quick Tunnel watchdog with active health checks & GitHub Gist auto-sync."""
+"""Cloudflare Tunnel watchdog: supports Named Tunnel (HTTP/2, low latency) and Quick Tunnel fallback."""
 
 from __future__ import annotations
 
@@ -10,10 +10,8 @@ import re
 import signal
 import socket
 import subprocess
-import sys
 import threading
 import time
-import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -30,6 +28,11 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 PORT = int(os.getenv("PORT", "8095"))
 TARGET_URL = f"http://127.0.0.1:{PORT}"
 TUNNEL_URL_FILE = Path(os.getenv("TUNNEL_URL_FILE", str(DATA_DIR / "tunnel_url.txt")))
+TUNNEL_TOKEN_FILE = Path(
+    os.getenv("TUNNEL_TOKEN_FILE", str(DATA_DIR / "tunnel.token"))
+)
+PUBLIC_API_URL = os.getenv("PUBLIC_API_URL", "").strip().rstrip("/")
+CF_PROTOCOL = os.getenv("CF_PROTOCOL", "http2").strip() or "http2"
 LOG_FILE = DATA_DIR / "tunnel_watchdog.log"
 
 GIST_ID = os.getenv("GIST_ID", "").strip()
@@ -76,7 +79,7 @@ def http_health(url: str, timeout: float = 12.0) -> bool:
     try:
         req = urllib.request.Request(
             f"{url.rstrip('/')}/api/health",
-            headers={"User-Agent": "gvsrv-watchdog/1.0"},
+            headers={"User-Agent": "gvsrv-watchdog/2.0"},
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             if resp.status != 200:
@@ -89,7 +92,6 @@ def http_health(url: str, timeout: float = 12.0) -> bool:
 
 def update_gist(tunnel_url: str) -> bool:
     if not GIST_ID or not GITHUB_TOKEN:
-        log("GIST_ID or GITHUB_TOKEN not set; skipping Gist update.")
         return False
     payload_content = json.dumps(
         {
@@ -114,14 +116,14 @@ def update_gist(tunnel_url: str) -> bool:
                     "Authorization": f"Bearer {GITHUB_TOKEN}",
                     "Accept": "application/vnd.github+json",
                     "Content-Type": "application/json",
-                    "User-Agent": "gvsrv-watchdog/1.0",
+                    "User-Agent": "gvsrv-watchdog/2.0",
                     "X-GitHub-Api-Version": "2022-11-28",
                 },
                 method="PATCH",
             )
             with urllib.request.urlopen(req, timeout=20) as resp:
                 if 200 <= resp.status < 300:
-                    log(f"Synced tunnel URL to GitHub Gist {GIST_ID}")
+                    log(f"Synced tunnel URL to GitHub Gist {GIST_ID}: {tunnel_url}")
                     return True
         except Exception as exc:
             log(f"Gist sync attempt {attempt}/4 failed: {exc}")
@@ -137,9 +139,9 @@ def notify_telegram(tunnel_url: str) -> None:
             {
                 "chat_id": int(TG_OWNER_ID),
                 "text": (
-                    f"⚡️ <b>GV.srv туннель обновлён</b>\n"
+                    f"⚡️ <b>GV.srv туннель активен</b>\n"
                     f"🌐 Панель: https://gvsrv.detron.ru\n"
-                    f"🔗 Туннель: <code>{tunnel_url}</code>"
+                    f"🔗 API: <code>{tunnel_url}</code>"
                 ),
                 "parse_mode": "HTML",
             }
@@ -163,10 +165,94 @@ def write_tunnel_file(tunnel_url: str) -> None:
     os.replace(tmp, TUNNEL_URL_FILE)
 
 
-def run_once(cf_bin: str) -> None:
-    log(f"Starting cloudflared -> {TARGET_URL}")
+def run_named_once(cf_bin: str) -> None:
+    """Run persistent Cloudflare Named Tunnel over HTTP/2 (serves api.gvsrv.detron.ru + study.detron.ru)."""
+    api_url = PUBLIC_API_URL or "https://api.gvsrv.detron.ru"
+    cmd = [
+        cf_bin,
+        "tunnel",
+        "--no-autoupdate",
+        "--protocol",
+        CF_PROTOCOL,
+        "--edge-ip-version",
+        "4",
+        "run",
+        "--token-file",
+        str(TUNNEL_TOKEN_FILE),
+    ]
+    log(f"Starting Named Cloudflare Tunnel (protocol={CF_PROTOCOL}) -> {api_url}")
+    env = os.environ.copy()
+    env.setdefault("GOMEMLIMIT", "64MiB")
     proc = subprocess.Popen(
-        [cf_bin, "tunnel", "--no-autoupdate", "--url", TARGET_URL],
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env=env,
+    )
+
+    write_tunnel_file(api_url)
+    synced = False
+
+    def _drain() -> None:
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            if "Registered tunnel connection" in raw_line or "ERR" in raw_line:
+                log(raw_line.strip()[:220])
+
+    reader = threading.Thread(target=_drain, daemon=True)
+    reader.start()
+
+    last_check = time.time() - HEALTH_INTERVAL + 8
+    failed_checks = 0
+    try:
+        while proc.poll() is None and not _stop_event.is_set() and not _rotate_event.is_set():
+            time.sleep(1.0)
+            now = time.time()
+            if not synced and now - last_check >= 6:
+                synced = update_gist(api_url)
+            if now - last_check >= HEALTH_INTERVAL:
+                last_check = now
+                if http_health(api_url, timeout=10.0):
+                    if failed_checks > 0:
+                        log("Named tunnel health recovered.")
+                    failed_checks = 0
+                else:
+                    if http_health(TARGET_URL, timeout=4.0):
+                        failed_checks += 1
+                        log(f"Named tunnel health check failed ({failed_checks}/{MAX_FAILED_CHECKS}).")
+                        if failed_checks >= MAX_FAILED_CHECKS:
+                            log("Named tunnel unresponsive; restarting cloudflared...")
+                            break
+    finally:
+        if _rotate_event.is_set():
+            log("Manual tunnel restart requested.")
+            _rotate_event.clear()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        reader.join(timeout=3)
+
+
+def run_quick_once(cf_bin: str) -> None:
+    log(f"Starting Quick Tunnel (protocol={CF_PROTOCOL}) -> {TARGET_URL}")
+    proc = subprocess.Popen(
+        [
+            cf_bin,
+            "tunnel",
+            "--no-autoupdate",
+            "--protocol",
+            CF_PROTOCOL,
+            "--edge-ip-version",
+            "4",
+            "--url",
+            TARGET_URL,
+        ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -190,7 +276,6 @@ def run_once(cf_bin: str) -> None:
                 if changed:
                     log(f"Assigned tunnel URL: {found}")
                     write_tunnel_file(found)
-                    # Brief pause so Cloudflare edge route propagates before health/sync
                     time.sleep(2.5)
                     ok = update_gist(found)
                     with lock:
@@ -212,12 +297,10 @@ def run_once(cf_bin: str) -> None:
                 cur_url = state["url"]
                 synced = state["synced"]
 
-            # If cloudflared took >75s without producing a URL, restart it
             if not cur_url and now - start_ts > 75:
                 log("Timed out waiting for trycloudflare URL (75s), restarting...")
                 break
 
-            # Retry Gist sync if initial attempt failed
             if cur_url and not synced and now - last_check >= 20:
                 last_check = now
                 if update_gist(cur_url):
@@ -225,7 +308,6 @@ def run_once(cf_bin: str) -> None:
                         state["synced"] = True
                 continue
 
-            # Periodic end-to-end health probe through the public tunnel
             if cur_url and now - last_check >= HEALTH_INTERVAL:
                 last_check = now
                 if http_health(cur_url, timeout=12.0):
@@ -233,17 +315,12 @@ def run_once(cf_bin: str) -> None:
                         log("Public tunnel health recovered.")
                     failed_checks = 0
                 else:
-                    local_ok = http_health(TARGET_URL, timeout=4.0)
-                    if local_ok:
+                    if http_health(TARGET_URL, timeout=4.0):
                         failed_checks += 1
-                        log(
-                            f"Public tunnel health check failed ({failed_checks}/{MAX_FAILED_CHECKS}) while local backend is OK."
-                        )
+                        log(f"Public tunnel health check failed ({failed_checks}/{MAX_FAILED_CHECKS}).")
                         if failed_checks >= MAX_FAILED_CHECKS:
                             log("Tunnel appears dead; forcing cloudflared restart...")
                             break
-                    else:
-                        log("Local backend health check failed; waiting for backend recovery.")
     finally:
         if _rotate_event.is_set():
             log("Manual tunnel rotation requested.")
@@ -272,15 +349,22 @@ def main() -> None:
         signal.signal(signal.SIGUSR1, _on_usr1)
 
     cf_bin = find_cloudflared()
-    log(f"Watchdog initialized (binary={cf_bin}, gist={GIST_ID or 'disabled'})")
+    has_token = TUNNEL_TOKEN_FILE.is_file() and TUNNEL_TOKEN_FILE.stat().st_size >= 60
+    log(
+        f"Watchdog initialized (binary={cf_bin}, mode={'named' if has_token else 'quick'}, "
+        f"protocol={CF_PROTOCOL})"
+    )
 
     while not _stop_event.is_set():
         try:
-            run_once(cf_bin)
+            if TUNNEL_TOKEN_FILE.is_file() and TUNNEL_TOKEN_FILE.stat().st_size >= 60:
+                run_named_once(cf_bin)
+            else:
+                run_quick_once(cf_bin)
         except Exception as exc:
             log(f"Watchdog loop error: {exc}")
         if not _stop_event.is_set():
-            time.sleep(5)
+            time.sleep(4)
 
 
 if __name__ == "__main__":
