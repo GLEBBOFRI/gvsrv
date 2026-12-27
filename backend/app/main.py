@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from pydantic import BaseModel, Field
 
 from . import logs as logs_mod
+from . import rescue as rescue_mod
 from . import services as services_mod
 from . import terminal as terminal_mod
 from . import vpn as vpn_mod
@@ -128,6 +129,16 @@ class ConfirmBody(BaseModel):
     confirm: bool = False
 
 
+class VpnOverlayUpdateBody(BaseModel):
+    pinned_rules: list[str] | None = None
+    external_controller: str | None = None
+    apply_now: bool = False
+
+
+class RescueSecretBody(BaseModel):
+    rescue_secret: str = Field(..., min_length=8, max_length=256)
+
+
 def _require_loopback(request: Request) -> None:
     host = request.client.host if request.client else ""
     if host not in ("127.0.0.1", "::1"):
@@ -155,11 +166,14 @@ async def api_login(body: LoginBody, request: Request, response: Response):
 
 @app.get("/api/auth/me")
 async def api_me(session: dict[str, Any] = AuthDep):
+    rescue_info = rescue_mod.get_rescue_info()
     return {
         "username": session.get("sub"),
         "expires_at": session.get("exp"),
         "tunnel_url": settings.get_tunnel_url(),
         "gist_id": settings.GIST_ID,
+        "rescue_gist_id": rescue_info["gist_id"],
+        "rescue_enabled": rescue_info["enabled"],
     }
 
 
@@ -477,6 +491,43 @@ async def api_vpn_subs_delete(sub_id: str, _: dict[str, Any] = AuthDep):
     if not vpn_mod.delete_subscription(sub_id):
         raise HTTPException(status_code=404, detail="Подписка не найдена.")
     return {"ok": True}
+
+
+@app.get("/api/vpn/overlay")
+async def api_vpn_overlay_get(_: dict[str, Any] = AuthDep):
+    return vpn_mod.get_overlay_info()
+
+
+@app.put("/api/vpn/overlay")
+async def api_vpn_overlay_put(body: VpnOverlayUpdateBody, _: dict[str, Any] = AuthDep):
+    try:
+        overlay = vpn_mod.update_overlay(
+            pinned_rules=body.pinned_rules,
+            external_controller=body.external_controller,
+        )
+        res: dict[str, Any] = {"ok": True, "overlay": overlay}
+        if body.apply_now:
+            res["apply"] = await vpn_mod.apply_overlay_to_current()
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/rescue/info")
+async def api_rescue_info(_: dict[str, Any] = AuthDep):
+    return rescue_mod.get_rescue_info()
+
+
+@app.post("/api/rescue/secret")
+async def api_rescue_secret(body: RescueSecretBody, _: dict[str, Any] = AuthDep):
+    secret_val = body.rescue_secret.strip()
+    if len(secret_val) < 8:
+        raise HTTPException(status_code=400, detail="Rescue-пароль должен быть не короче 8 символов.")
+    settings.update_env_var("RESCUE_SECRET", secret_val)
+    return {
+        "ok": True,
+        "message": "Rescue-пароль сохранён на роутере (действует сразу без перезапуска).",
+    }
 
 
 # ---------- Logs ----------

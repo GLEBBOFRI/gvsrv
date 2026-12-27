@@ -3,11 +3,11 @@
 
   const MERGE_HINTS = {
     smart_merge:
-      'Обновляет серверы, группы и правила из нового конфига, но <strong>бережно сохраняет</strong> роутерные настройки: <span class="mono">tun</span>, <span class="mono">external-controller: 9090</span>, <span class="mono">dns</span> и listener <span class="mono">stasuck-llm</span>.',
+      'Обновляет серверы, группы и правила из нового конфига, и <strong>автоматически вшивает эталон роутера</strong>: <span class="mono">external-controller: 9090</span>, <span class="mono">tun</span>, <span class="mono">dns</span>, правила <span class="mono">detron.ru</span>, <span class="mono">api.github.com (DIRECT)</span> и <span class="mono">stasuck-llm</span>.',
     proxies_only:
-      'Обновляет <strong>только список VPN-серверов</strong> и подставляет их в существующие группы. Все твои кастомные правила маршрутизации, YouTube/RU группы и настройки роутера останутся нетронутыми.',
+      'Обновляет <strong>только список VPN-серверов</strong> и подставляет их в существующие группы. Все правила маршрутизации и эталон роутера остаются на месте.',
     full_replace:
-      'Заменяет <span class="mono">/etc/mihomo/config.yaml</span> целиком на загруженный файл. Рекомендуем оставить галочку сохранения API и stasuck-llm ниже.',
+      'Берёт твой YAML целиком и при включённой галочке ниже <strong>сам дописывает</strong> <span class="mono">external-controller</span>, <span class="mono">tun</span>, DNS-политику, правила <span class="mono">detron.ru</span>, <span class="mono">api.github.com DIRECT</span> и <span class="mono">stasuck-llm</span>.',
   };
 
   class VpnManager {
@@ -184,6 +184,10 @@
 
       // Backups refresh
       document.getElementById('backups-refresh-btn').addEventListener('click', () => this.loadBackups());
+
+      // Overlay editor buttons
+      document.getElementById('overlay-save-btn')?.addEventListener('click', () => this.saveOverlay(false));
+      document.getElementById('overlay-save-apply-btn')?.addEventListener('click', () => this.saveOverlay(true));
     }
 
     switchSubtab(vtab) {
@@ -195,6 +199,7 @@
         p.hidden = p.id !== `vtab-${vtab}`;
       });
       if (vtab === 'nodes') this.loadStatus();
+      else if (vtab === 'upload') this.loadOverlay();
       else if (vtab === 'subs') this.loadSubscriptions();
       else if (vtab === 'editor') this.loadEditor();
       else if (vtab === 'backups') this.loadBackups();
@@ -414,11 +419,16 @@
       `;
 
       const preserved = [];
-      if (s.has_tun) preserved.push('TUN ✓');
+      if (s.main_group) preserved.push(`Группа: ${s.main_group}`);
       if (s.controller) preserved.push(`API ${s.controller} ✓`);
-      if (s.has_listeners) preserved.push('stasuck-llm listener ✓');
-      (s.preserved || []).slice(0, 6).forEach((k) => {
-        if (!['tun', 'external-controller', 'listeners'].includes(k)) preserved.push(k);
+      if (s.has_tun) preserved.push('TUN ✓');
+      if (s.has_listeners) preserved.push('stasuck-llm ✓');
+      if (s.detron_rules_count) preserved.push(`detron.ru (${s.detron_rules_count}) ✓`);
+      if (s.has_github_direct) preserved.push('GitHub DIRECT ✓');
+      (s.preserved || []).slice(0, 4).forEach((k) => {
+        if (!['tun', 'external-controller', 'listeners'].includes(k) && !k.startsWith('pinned-rules')) {
+          preserved.push(k);
+        }
       });
       document.getElementById('vpn-preserved-list').innerHTML = preserved
         .map((p) => `<span class="tag ok">${esc(p)}</span>`)
@@ -648,6 +658,65 @@
         });
       } catch (err) {
         box.innerHTML = `<div class="inline-error">${esc(err.message)}</div>`;
+      }
+    }
+
+    async loadOverlay() {
+      const rulesEl = document.getElementById('overlay-rules-area');
+      const ctrlEl = document.getElementById('overlay-controller');
+      const lstEl = document.getElementById('overlay-listeners-view');
+      const badgeEl = document.getElementById('overlay-summary-badge');
+      if (!rulesEl) return;
+      try {
+        const res = await api.get('/api/vpn/overlay');
+        const ov = res.overlay || {};
+        const infra = ov.router_infra || {};
+        if (ctrlEl) ctrlEl.value = infra['external-controller'] || '0.0.0.0:9090';
+        const rules = ov.pinned_rules || [];
+        rulesEl.value = rules.join('\n');
+        const listeners = ov.listeners || [];
+        if (lstEl) {
+          lstEl.innerHTML = listeners.length
+            ? listeners
+                .map(
+                  (l) =>
+                    `<span class="tag ok mono">${esc(l.name || 'listener')} (${esc(l.listen || '127.0.0.1')}:${esc(
+                      String(l.port || '')
+                    )} → ${esc(l.proxy || '')})</span>`
+                )
+                .join('')
+            : '<span class="muted small">Нет закреплённых listener-ов</span>';
+        }
+        if (badgeEl) badgeEl.textContent = `${rules.length} правил · ${listeners.length} listener`;
+      } catch (err) {
+        if (badgeEl) badgeEl.textContent = 'Ошибка загрузки';
+      }
+    }
+
+    async saveOverlay(applyNow = false) {
+      const rulesEl = document.getElementById('overlay-rules-area');
+      const ctrlEl = document.getElementById('overlay-controller');
+      if (!rulesEl) return;
+      const pinned_rules = rulesEl.value
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const external_controller = ctrlEl ? ctrlEl.value.trim() : '';
+      try {
+        const res = await api.put('/api/vpn/overlay', {
+          pinned_rules,
+          external_controller: external_controller || null,
+          apply_now: applyNow,
+        });
+        toast(
+          applyNow && res.apply
+            ? `Эталон сохранён и применён (${res.apply.message})`
+            : 'Эталон кастомов сохранён',
+          'ok'
+        );
+        this.loadOverlay();
+      } catch (err) {
+        toast(err.message, 'err');
       }
     }
   }

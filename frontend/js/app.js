@@ -91,6 +91,24 @@
   const terminal = new WebTerminal();
   const quickShell = initQuickShell(() => switchTab('terminal'));
   const vpn = new VpnManager(confirmAction);
+  const rescue = window.GV.RescueManager ? new window.GV.RescueManager() : null;
+
+  async function syncRescueSettings() {
+    if (!rescue) return;
+    try {
+      const info = await api.get('/api/rescue/info');
+      if (info && info.gist_id) {
+        rescue.syncGistIdFromServer(info.gist_id);
+        const el = $('#settings-rescue-gist');
+        if (el) {
+          el.textContent = info.has_secret
+            ? `${info.gist_id} · Активен ✓`
+            : `${info.gist_id} · Задай Rescue-пароль ниже`;
+          el.dataset.gistId = info.gist_id;
+        }
+      }
+    } catch {}
+  }
 
   // ---------- Auth Flow ----------
   async function showAuth() {
@@ -100,6 +118,8 @@
     $('#app-view').hidden = true;
     $('#auth-view').hidden = false;
     $('#settings-password-section').hidden = true;
+    const rs = $('#settings-rescue-section');
+    if (rs) rs.hidden = true;
     $('#login-user').value = api.username;
     await api.resolveEndpoint(false);
   }
@@ -108,7 +128,10 @@
     $('#auth-view').hidden = true;
     $('#app-view').hidden = false;
     $('#settings-password-section').hidden = false;
+    const rs = $('#settings-rescue-section');
+    if (rs) rs.hidden = false;
     window.scrollTo(0, 0);
+    syncRescueSettings();
     const hashTab = (location.hash || '#overview').replace('#', '');
     const validTabs = ['overview', 'vpn', 'services', 'logs', 'network', 'terminal'];
     switchTab(validTabs.includes(hashTab) ? hashTab : 'overview');
@@ -157,11 +180,51 @@
     $('#settings-active-endpoint').textContent = api.baseUrl || 'Автопоиск не выполнен';
     $('#settings-custom-url').value = api.customUrl;
     $('#pw-msg').hidden = true;
+    if (!$('#app-view').hidden) {
+      syncRescueSettings();
+    }
     $('#settings-dialog').showModal();
   }
 
   $('#auth-endpoint-btn').addEventListener('click', openSettings);
   $('#settings-btn').addEventListener('click', openSettings);
+
+  $('#settings-dialog').querySelectorAll('[data-open-rescue]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sd = $('#settings-dialog');
+      if (sd && sd.open) sd.close();
+    });
+  });
+
+  $('#settings-copy-rescue-gist')?.addEventListener('click', async () => {
+    const el = $('#settings-rescue-gist');
+    const val = ((el && el.dataset.gistId) || (el && el.textContent) || '').trim();
+    if (!val || val === '—') return;
+    try {
+      await navigator.clipboard.writeText(val);
+      toast('Rescue Gist ID скопирован', 'ok');
+    } catch {
+      toast(val);
+    }
+  });
+
+  $('#rescue-secret-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const inp = $('#settings-rescue-secret');
+    const val = (inp?.value || '').trim();
+    if (val.length < 8) {
+      toast('Rescue-пароль должен быть не короче 8 символов', 'err');
+      return;
+    }
+    try {
+      const res = await api.post('/api/rescue/secret', { rescue_secret: val });
+      inp.value = '';
+      toast(res.message || 'Rescue-пароль сохранён', 'ok');
+      syncRescueSettings();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
 
   $('#settings-save-url').addEventListener('click', async () => {
     const val = $('#settings-custom-url').value.trim();

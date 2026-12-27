@@ -6,7 +6,7 @@
     <meta name="robots" content="noindex, nofollow" />
     <title>GV.srv — Панель управления OpenWrt</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-    <link rel="stylesheet" href="css/style.css?v=2" />
+    <link rel="stylesheet" href="css/style.css?v=3" />
   </head>
   <body>
     <!-- Shared crisp SVG icon symbols (matching MySite visual weight) -->
@@ -111,6 +111,13 @@
             <svg class="arrow"><use href="#i-out" /></svg>
           </button>
         </form>
+
+        <div class="auth-rescue-row">
+          <button type="button" class="textlink small" data-open-rescue>
+            <svg class="arrow"><use href="#i-shield" /></svg>
+            VPN не отвечает? Аварийная загрузка конфига через GitHub
+          </button>
+        </div>
       </div>
     </section>
 
@@ -350,11 +357,11 @@
                     <button type="button" data-merge="full_replace" aria-pressed="false">Полная замена</button>
                   </div>
                   <p class="merge-hint" id="vpn-merge-hint">
-                    Обновляет серверы, группы и правила из нового конфига, но <strong>бережно сохраняет</strong> роутерные настройки: <span class="mono">tun</span>, <span class="mono">external-controller: 9090</span>, <span class="mono">dns</span> и listener <span class="mono">stasuck-llm</span>.
+                    Обновляет серверы, группы и правила из нового конфига, и <strong>автоматически вшивает эталон роутера</strong>: <span class="mono">external-controller: 9090</span>, <span class="mono">tun</span>, <span class="mono">dns</span>, правила <span class="mono">detron.ru</span>, <span class="mono">api.github.com (DIRECT)</span> и <span class="mono">stasuck-llm</span>.
                   </p>
                   <label class="check-row">
                     <input id="vpn-preserve-infra" type="checkbox" checked />
-                    <span>Сохранить роутерную инфраструктуру (TUN, API :9090, DNS, stasuck-llm)</span>
+                    <span>Автоматически вшить эталон кастомов (API :9090, TUN, DNS, detron.ru, GitHub DIRECT, stasuck-llm)</span>
                   </label>
                 </div>
 
@@ -372,7 +379,7 @@
                 <div class="preview-empty" id="vpn-preview-empty">
                   <div class="preview-empty-icon"><svg><use href="#i-shield" /></svg></div>
                   <h3>Безопасная проверка перед заменой</h3>
-                  <p>Сначала мы соберём итоговый конфиг, прогоним его через <span class="mono">mihomo -t</span> и покажем diff серверов. Если в файле ошибка — роутер останется в сети и ничего не сломается.</p>
+                  <p>Просто вставь чистый YAML от провайдера — панель сама допишет <span class="mono">external-controller</span>, правила для <span class="mono">detron.ru</span>, <span class="mono">stasuck-llm</span> и <span class="mono">api.github.com DIRECT</span>, проверит через <span class="mono">mihomo -t</span> и откатится, если туннель не поднимется.</p>
                 </div>
 
                 <div id="vpn-preview-result" hidden>
@@ -403,6 +410,37 @@
                 </div>
               </div>
             </div>
+
+            <!-- Unified Router Overlay Card -->
+            <details class="card pad-lg overlay-card" id="vpn-overlay-card">
+              <summary class="overlay-summary">
+                <div>
+                  <h3>Эталон кастомов роутера (<span class="mono">mihomo_overlay.yaml</span>)</h3>
+                  <p class="muted small">Автоматически подмешивается в любой загруженный конфиг — и в панели, и через аварийный Gist.</p>
+                </div>
+                <span class="tag ok" id="overlay-summary-badge">Активен</span>
+              </summary>
+              <div class="overlay-body">
+                <div class="overlay-grid">
+                  <label class="field">
+                    <span>External Controller</span>
+                    <input id="overlay-controller" class="text-input mono" type="text" placeholder="0.0.0.0:9090" />
+                  </label>
+                  <div class="field">
+                    <span>Закреплённые listener-ы</span>
+                    <div id="overlay-listeners-view" class="overlay-chips"></div>
+                  </div>
+                </div>
+                <label class="field" style="margin-top: 12px">
+                  <span>Закреплённые верхние правила (<span class="mono">{{MAIN_PROXY}}</span> автоматически подставит имя главной группы нового конфига)</span>
+                  <textarea id="overlay-rules-area" class="code-textarea dark-code" rows="6" spellcheck="false"></textarea>
+                </label>
+                <div class="upload-actions" style="margin-top: 12px">
+                  <button id="overlay-save-btn" class="pill sm" type="button">Сохранить эталон</button>
+                  <button id="overlay-save-apply-btn" class="pill ghost sm" type="button">Сохранить и сразу накатить на config.yaml</button>
+                </div>
+              </div>
+            </details>
           </div>
 
           <!-- VPN SUBTAB 3: SAVED SUBSCRIPTIONS -->
@@ -653,6 +691,20 @@
         </div>
       </div>
 
+      <div class="modal-section" id="settings-rescue-section" hidden>
+        <h3>Аварийный канал (GitHub Rescue)</h3>
+        <p class="muted small">Работает напрямую (<span class="mono">api.github.com → DIRECT</span>), даже если дома отвалился VPN. Зашифрованный конфиг с телефона оживит роутер за 30–60 секунд.</p>
+        <div class="endpoint-info mono" id="settings-rescue-gist">—</div>
+        <form id="rescue-secret-form" class="url-input-row" style="margin-top: 8px">
+          <input id="settings-rescue-secret" class="text-input" type="password" placeholder="Задать новый Rescue-пароль (от 8 симв.)" minlength="8" required />
+          <button type="submit" class="pill sm">Сохранить</button>
+        </form>
+        <div class="inline-actions" style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px">
+          <button id="settings-copy-rescue-gist" class="textlink small" type="button">Скопировать Gist ID</button>
+          <button class="textlink small" type="button" data-open-rescue>Открыть аварийную загрузку ↗</button>
+        </div>
+      </div>
+
       <div class="modal-section" id="settings-password-section" hidden>
         <h3>Смена пароля входа</h3>
         <form id="password-form" class="stack-form">
@@ -661,6 +713,77 @@
           <div id="pw-msg" class="inline-error" hidden></div>
           <button type="submit" class="pill sm">Обновить пароль</button>
         </form>
+      </div>
+    </dialog>
+
+    <!-- ==================== MODAL: EMERGENCY GITHUB RESCUE ==================== -->
+    <dialog id="rescue-dialog" class="modal rescue-modal">
+      <div class="modal-head">
+        <div>
+          <h2>Аварийная загрузка VPN</h2>
+          <p class="muted small">Работает через приватный GitHub Gist (<span class="mono">DIRECT</span>), даже когда VPN на роутере мёртв</p>
+        </div>
+        <button class="iconbtn" type="button" data-close aria-label="Закрыть">
+          <svg><use href="#i-close" /></svg>
+        </button>
+      </div>
+
+      <details class="rescue-setup" id="rescue-setup-details">
+        <summary>Настройка канала на этом устройстве (1 раз)</summary>
+        <div class="stack-form" style="margin-top:10px">
+          <label class="field">
+            <span>Rescue Gist ID (подтягивается сам после входа в панель)</span>
+            <input id="rescue-gist-id" class="text-input mono" type="text" placeholder="32-символьный ID приватного Gist" />
+          </label>
+          <label class="field">
+            <span>GitHub Token (только право <span class="mono">gist</span>, хранится локально в этом браузере)</span>
+            <input id="rescue-gh-token" class="text-input mono" type="password" placeholder="ghp_... или github_pat_..." autocomplete="off" />
+          </label>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <a class="textlink small" href="https://github.com/settings/tokens/new?scopes=gist&description=GV.srv+Rescue" target="_blank" rel="noopener">
+              Создать gist-токен на GitHub ↗
+            </a>
+            <button id="rescue-save-creds" class="pill ghost sm" type="button">Сохранить в браузере</button>
+          </div>
+        </div>
+      </details>
+
+      <div id="rescue-status-box" class="rescue-status idle" hidden></div>
+
+      <div class="modal-section">
+        <div class="block-head tight">
+          <h3>Новый VPN-конфиг</h3>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input id="rescue-file-input" type="file" accept=".yaml,.yml,.txt,.conf" hidden />
+            <button id="rescue-file-btn" class="pill ghost xs" type="button">Файл .yaml</button>
+            <button id="rescue-refresh-btn" class="pill ghost xs" type="button">Статус</button>
+          </div>
+        </div>
+        <p class="muted small" style="margin-bottom:8px">
+          Вставь чистый YAML от провайдера (или <span class="mono">vless://</span> / base64) — роутер <strong>сам допишет</strong> <span class="mono">external-controller</span>, <span class="mono">detron.ru</span>, <span class="mono">stasuck-llm</span> и <span class="mono">api.github.com DIRECT</span>.
+        </p>
+        <textarea id="rescue-content" class="code-textarea" rows="6" placeholder="Вставь целиком YAML-файл провайдера или ссылки vless://... (рекомендуется в поездке — роутеру не придётся качать URL)"></textarea>
+        <div class="url-input-row" style="margin-top:8px">
+          <input id="rescue-url" class="text-input" type="url" placeholder="Или URL подписки (если доступен без VPN)" />
+          <select id="rescue-mode" class="select-input">
+            <option value="smart_merge" selected>Умное слияние + эталон</option>
+            <option value="full_replace">Полный YAML + эталон</option>
+            <option value="proxies_only">Только серверы</option>
+          </select>
+        </div>
+        <label class="field" style="margin-top:10px">
+          <span>Rescue-пароль (для E2E-шифрования перед отправкой в Gist)</span>
+          <input id="rescue-password" class="text-input" type="password" placeholder="Введи Rescue-пароль" autocomplete="off" />
+        </label>
+        <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">
+          <button id="rescue-send-btn" class="pill" type="button" style="flex:1">
+            Зашифровать и отправить на роутер
+            <svg class="arrow"><use href="#i-out" /></svg>
+          </button>
+          <button id="rescue-restart-mihomo-btn" class="pill ghost sm" type="button" title="Просто перезапустить Mihomo без замены конфига">
+            Рестарт Mihomo
+          </button>
+        </div>
       </div>
     </dialog>
 
@@ -704,7 +827,8 @@
 
     <script src="js/api.js?v=4"></script>
     <script src="js/terminal.js?v=3"></script>
-    <script src="js/vpn.js?v=3"></script>
-    <script src="js/app.js?v=3"></script>
+    <script src="js/rescue.js?v=1"></script>
+    <script src="js/vpn.js?v=4"></script>
+    <script src="js/app.js?v=4"></script>
   </body>
 </html>

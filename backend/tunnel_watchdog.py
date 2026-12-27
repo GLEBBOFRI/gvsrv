@@ -398,6 +398,33 @@ def run_quick_once(cf_bin: str) -> None:
         reader.join(timeout=3)
 
 
+def _start_rescue_thread() -> threading.Thread | None:
+    try:
+        from app.rescue import RescuePoller
+    except Exception as exc:
+        log(f"Rescue module unavailable: {exc}")
+        return None
+
+    poller = RescuePoller(log)
+
+    def _loop() -> None:
+        # Let tunnel initialize first before first rescue poll
+        if _stop_event.wait(12.0):
+            return
+        log("Slow-Gist rescue poller started (normal=300s, offline=25s).")
+        while not _stop_event.is_set():
+            try:
+                ready = cf_ready("127.0.0.1:20249")
+                poller.tick(ready)
+            except Exception as exc:
+                log(f"[rescue] loop error: {exc}")
+            _stop_event.wait(10.0)
+
+    t = threading.Thread(target=_loop, name="gvsrv-rescue", daemon=True)
+    t.start()
+    return t
+
+
 def main() -> None:
     def _on_term(signum, _frame):
         log(f"Received signal {signum}, shutting down.")
@@ -417,6 +444,7 @@ def main() -> None:
         f"Watchdog initialized (binary={cf_bin}, mode={'named' if has_token else 'quick'}, "
         f"protocol={CF_PROTOCOL})"
     )
+    _start_rescue_thread()
 
     while not _stop_event.is_set():
         try:
@@ -427,7 +455,7 @@ def main() -> None:
         except Exception as exc:
             log(f"Watchdog loop error: {exc}")
         if not _stop_event.is_set():
-            time.sleep(4)
+            _stop_event.wait(4.0)
 
 
 if __name__ == "__main__":

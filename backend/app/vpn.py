@@ -334,24 +334,338 @@ def parse_incoming_config(raw_text: str) -> tuple[dict[str, Any], str]:
     )
 
 
+MAIN_PROXY_PLACEHOLDER = "{{MAIN_PROXY}}"
+
+DEFAULT_DNS_POLICIES: dict[str, list[str]] = {
+    "+.detron.ru": [
+        "https://1.1.1.1/dns-query",
+        "https://8.8.8.8/dns-query",
+    ],
+    "api.github.com": [
+        "77.88.8.8#DIRECT",
+        "77.88.8.1#DIRECT",
+    ],
+}
+
+DEFAULT_PINNED_RULES: list[str] = [
+    "DOMAIN,api.github.com,DIRECT",
+    f"DOMAIN,study.detron.ru,{MAIN_PROXY_PLACEHOLDER}",
+    f"DOMAIN,gvsrv-api.detron.ru,{MAIN_PROXY_PLACEHOLDER}",
+    f"DOMAIN,gvsrv.detron.ru,{MAIN_PROXY_PLACEHOLDER}",
+]
+
+DEFAULT_LISTENERS: list[dict[str, Any]] = [
+    {
+        "name": "stasuck-llm",
+        "type": "http",
+        "listen": "127.0.0.1",
+        "port": 17891,
+        "proxy": MAIN_PROXY_PLACEHOLDER,
+    }
+]
+
+AUX_GROUP_KEYWORDS = (
+    "ru ",
+    "ru-",
+    "рф",
+    "сайт",
+    "youtube",
+    "adblock",
+    "adguard",
+    "реклам",
+    "block",
+    "direct",
+    "reject",
+    "fallback",
+    "auto",
+    "авто",
+)
+
+
+def detect_main_proxy_group(cfg: dict[str, Any]) -> str:
+    """Detect the primary proxy group name in any Mihomo/Clash config."""
+    groups = [g for g in (cfg.get("proxy-groups") or []) if isinstance(g, dict) and g.get("name")]
+    for g in groups:
+        if g["name"] == "Прокси":
+            return "Прокси"
+    for g in groups:
+        gtype = str(g.get("type") or "").lower()
+        gname = str(g["name"])
+        low = gname.lower()
+        if gtype == "select" and not any(k in low for k in AUX_GROUP_KEYWORDS):
+            members = [m for m in (g.get("proxies") or []) if m not in BUILTIN_PROXIES]
+            if members:
+                return gname
+    for g in groups:
+        if str(g.get("type") or "").lower() == "select":
+            return str(g["name"])
+    if groups:
+        return str(groups[0]["name"])
+    proxies = [p for p in (cfg.get("proxies") or []) if isinstance(p, dict) and p.get("name")]
+    if proxies:
+        return str(proxies[0]["name"])
+    return "DIRECT"
+
+
+def _rule_dedupe_key(rule: str) -> tuple[str, str] | None:
+    parts = [p.strip() for p in str(rule).split(",")]
+    if len(parts) < 2:
+        return None
+    rtype = parts[0].upper()
+    if rtype in (
+        "DOMAIN",
+        "DOMAIN-SUFFIX",
+        "DOMAIN-KEYWORD",
+        "IP-CIDR",
+        "IP-CIDR6",
+        "DST-PORT",
+        "PROCESS-NAME",
+    ):
+        return (rtype, parts[1].lower())
+    return None
+
+
+def _resolve_placeholder(val: str, main_group: str) -> str:
+    return str(val).replace(MAIN_PROXY_PLACEHOLDER, main_group)
+
+
+def _normalize_overlay(raw: dict[str, Any], seed_from: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Ensure overlay dict has all required router invariants."""
+    src = seed_from or {}
+    infra = copy.deepcopy(raw.get("router_infra") or {}) if isinstance(raw.get("router_infra"), dict) else {}
+    for key in ROUTER_INFRA_KEYS:
+        if key == "listeners":
+            continue
+        if key not in infra and key in src:
+            infra[key] = copy.deepcopy(src[key])
+    if not infra.get("external-controller"):
+        infra["external-controller"] = "0.0.0.0:9090"
+
+    dns_policies: dict[str, list[str]] = {}
+    raw_dp = raw.get("dns_policies")
+    if isinstance(raw_dp, dict):
+        for k, v in raw_dp.items():
+            if isinstance(v, list):
+                dns_policies[str(k)] = [str(x) for x in v if str(x).strip()]
+            elif isinstance(v, str) and v.strip():
+                dns_policies[str(k)] = [v.strip()]
+    for k, v in DEFAULT_DNS_POLICIES.items():
+        dns_policies.setdefault(k, list(v))
+
+    listeners: list[dict[str, Any]] = []
+    raw_lst = raw.get("listeners")
+    if isinstance(raw_lst, list) and raw_lst:
+        listeners = [copy.deepcopy(x) for x in raw_lst if isinstance(x, dict)]
+    else:
+        src_lst = src.get("listeners")
+        if isinstance(src_lst, list) and src_lst:
+            for item in src_lst:
+                if isinstance(item, dict):
+                    cloned = copy.deepcopy(item)
+                    if cloned.get("proxy") == "Прокси":
+                        cloned["proxy"] = MAIN_PROXY_PLACEHOLDER
+                    listeners.append(cloned)
+        if not listeners:
+            listeners = copy.deepcopy(DEFAULT_LISTENERS)
+
+    pinned_rules: list[str] = []
+    raw_pr = raw.get("pinned_rules")
+    if isinstance(raw_pr, list) and raw_pr:
+        pinned_rules = [str(x).strip() for x in raw_pr if str(x).strip()]
+    else:
+        pinned_rules = list(DEFAULT_PINNED_RULES)
+    # Always guarantee rescue DIRECT rule is present unless user explicitly deleted it via API
+    if "version" not in raw:
+        existing_keys = {_rule_dedupe_key(r) for r in pinned_rules}
+        for r in DEFAULT_PINNED_RULES:
+            if _rule_dedupe_key(r) not in existing_keys:
+                pinned_rules.append(r)
+
+    return {
+        "version": 1,
+        "router_infra": infra,
+        "dns_policies": dns_policies,
+        "listeners": listeners,
+        "pinned_rules": pinned_rules,
+    }
+
+
+def _save_overlay_file(overlay: dict[str, Any]) -> None:
+    p = settings.MIHOMO_OVERLAY
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".yaml.tmp")
+    tmp.write_text(_dump_yaml(overlay), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, p)
+
+
+def load_or_init_overlay(current: dict[str, Any] | None = None) -> dict[str, Any]:
+    p = settings.MIHOMO_OVERLAY
+    if p.is_file():
+        try:
+            parsed = yaml.safe_load(p.read_text(encoding="utf-8", errors="replace")) or {}
+            if isinstance(parsed, dict):
+                return _normalize_overlay(parsed, seed_from=current)
+        except Exception:
+            pass
+    if current is None and settings.MIHOMO_CONFIG.is_file():
+        try:
+            current, _ = _load_current_config()
+        except Exception:
+            current = {}
+    overlay = _normalize_overlay({}, seed_from=current)
+    try:
+        _save_overlay_file(overlay)
+    except OSError:
+        pass
+    return overlay
+
+
+def get_overlay_info() -> dict[str, Any]:
+    overlay = load_or_init_overlay()
+    return {
+        "path": str(settings.MIHOMO_OVERLAY),
+        "overlay": overlay,
+        "yaml": _dump_yaml(overlay),
+    }
+
+
+def update_overlay(
+    *,
+    pinned_rules: list[str] | None = None,
+    dns_policies: dict[str, list[str]] | None = None,
+    listeners: list[dict[str, Any]] | None = None,
+    external_controller: str | None = None,
+) -> dict[str, Any]:
+    overlay = load_or_init_overlay()
+    if pinned_rules is not None:
+        cleaned = [str(r).strip() for r in pinned_rules if str(r).strip()]
+        if not any(r.upper().startswith("DOMAIN,API.GITHUB.COM,") for r in cleaned):
+            cleaned.insert(0, "DOMAIN,api.github.com,DIRECT")
+        overlay["pinned_rules"] = cleaned
+    if dns_policies is not None:
+        dp: dict[str, list[str]] = {}
+        for k, v in dns_policies.items():
+            ks = str(k).strip()
+            if not ks:
+                continue
+            vals = [str(x).strip() for x in (v if isinstance(v, list) else [v]) if str(x).strip()]
+            if vals:
+                dp[ks] = vals
+        for k, v in DEFAULT_DNS_POLICIES.items():
+            dp.setdefault(k, list(v))
+        overlay["dns_policies"] = dp
+    if listeners is not None:
+        overlay["listeners"] = [x for x in listeners if isinstance(x, dict)]
+    if external_controller is not None and external_controller.strip():
+        overlay["router_infra"]["external-controller"] = external_controller.strip()
+    _save_overlay_file(overlay)
+    return overlay
+
+
+def _apply_overlay(
+    merged: dict[str, Any],
+    overlay: dict[str, Any],
+    *,
+    override_infra: bool = True,
+) -> tuple[dict[str, Any], list[str], str]:
+    """Inject router infra, DNS policies, listeners, and pinned rules onto any Mihomo config."""
+    applied: list[str] = []
+    main_group = detect_main_proxy_group(merged)
+
+    infra = overlay.get("router_infra") or {}
+    if override_infra:
+        for key in ROUTER_INFRA_KEYS:
+            if key == "listeners":
+                continue
+            if key in infra:
+                merged[key] = copy.deepcopy(infra[key])
+                applied.append(key)
+    else:
+        # Even in full_replace (with preserve_router_blocks=True), guarantee critical router controls
+        if "external-controller" in infra:
+            merged["external-controller"] = copy.deepcopy(infra["external-controller"])
+            applied.append("external-controller")
+        if "secret" in infra and "secret" not in merged:
+            merged["secret"] = copy.deepcopy(infra["secret"])
+            applied.append("secret")
+        if not (isinstance(merged.get("tun"), dict) and merged["tun"].get("enable")) and "tun" in infra:
+            merged["tun"] = copy.deepcopy(infra["tun"])
+            applied.append("tun")
+        for key in ("mixed-port", "socks-port", "redir-port", "dns", "hosts", "sniffer"):
+            if key not in merged and key in infra:
+                merged[key] = copy.deepcopy(infra[key])
+                applied.append(key)
+
+    # Always merge overlay DNS policies into dns.nameserver-policy
+    dns_policies = overlay.get("dns_policies") or {}
+    if dns_policies:
+        if not isinstance(merged.get("dns"), dict):
+            merged["dns"] = copy.deepcopy(infra.get("dns") or {"enable": True})
+        pol = merged["dns"].get("nameserver-policy")
+        if not isinstance(pol, dict):
+            pol = {}
+        for dom, servers in dns_policies.items():
+            pol[dom] = copy.deepcopy(servers)
+        merged["dns"]["nameserver-policy"] = pol
+        if "dns-policy" not in applied:
+            applied.append("dns-policy")
+
+    # Always ensure overlay listeners (e.g. stasuck-llm) are present and bound to main_group
+    ov_listeners = overlay.get("listeners") or []
+    if ov_listeners:
+        existing_lst = [x for x in (merged.get("listeners") or []) if isinstance(x, dict)]
+        by_name = {str(x.get("name")): i for i, x in enumerate(existing_lst) if x.get("name")}
+        for item in ov_listeners:
+            cloned = copy.deepcopy(item)
+            if cloned.get("proxy"):
+                cloned["proxy"] = _resolve_placeholder(str(cloned["proxy"]), main_group)
+            name = str(cloned.get("name") or "")
+            if name and name in by_name:
+                existing_lst[by_name[name]] = cloned
+            else:
+                existing_lst.append(cloned)
+        merged["listeners"] = existing_lst
+        applied.append("listeners")
+
+    # Always prepend overlay pinned_rules (deduplicated) to top of rules
+    pinned_raw = overlay.get("pinned_rules") or []
+    if pinned_raw:
+        resolved_pinned = [_resolve_placeholder(r, main_group) for r in pinned_raw]
+        pinned_keys = {_rule_dedupe_key(r) for r in resolved_pinned} - {None}
+        pinned_exact = set(resolved_pinned)
+        existing_rules = [str(r) for r in (merged.get("rules") or []) if str(r).strip()]
+        filtered_existing = [
+            r
+            for r in existing_rules
+            if r not in pinned_exact and _rule_dedupe_key(r) not in pinned_keys
+        ]
+        merged["rules"] = resolved_pinned + filtered_existing
+        applied.append(f"pinned-rules ({len(resolved_pinned)})")
+
+    return _fix_listener_targets(merged, preferred_group=main_group), applied, main_group
+
+
 def _merge_configs(
     current: dict[str, Any],
     incoming: dict[str, Any],
     mode: str = "smart_merge",
     preserve_router_blocks: bool = True,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Merge incoming config with current OpenWrt Mihomo config safely."""
+    """Merge incoming config with current OpenWrt Mihomo config and unified overlay safely."""
     preserved: list[str] = []
     inc_proxies = incoming.get("proxies")
     inc_groups = incoming.get("proxy-groups")
+    overlay = load_or_init_overlay(current)
 
     if mode == "full_replace":
         merged = copy.deepcopy(incoming)
         if preserve_router_blocks:
-            for key in ("external-controller", "secret", "listeners"):
-                if key in current and key not in merged:
-                    merged[key] = copy.deepcopy(current[key])
-                    preserved.append(key)
+            merged, applied, _ = _apply_overlay(merged, overlay, override_infra=False)
+            preserved.extend(applied)
         return _fix_listener_targets(merged), preserved
 
     if mode == "proxies_only" or (
@@ -382,7 +696,6 @@ def _merge_configs(
                 ]
                 had_nodes = any(x in old_names for x in g["proxies"])
                 if had_nodes:
-                    # Preserve non-node references first, then append all fresh nodes
                     updated = list(kept_special)
                     for nm in new_names:
                         if nm not in updated:
@@ -390,28 +703,14 @@ def _merge_configs(
                     g["proxies"] = updated
         if incoming.get("proxy-providers"):
             merged["proxy-providers"] = copy.deepcopy(incoming["proxy-providers"])
-        for key in ROUTER_INFRA_KEYS:
-            if key in current:
-                preserved.append(key)
+        if preserve_router_blocks:
+            merged, applied, _ = _apply_overlay(merged, overlay, override_infra=True)
+            preserved.extend(applied)
         preserved.extend(["proxy-groups (структура)", "rules"])
         return _fix_listener_targets(merged), preserved
 
-    # Default: smart_merge -> keep router infra, update proxies / groups / rules from incoming
+    # Default: smart_merge -> apply unified router overlay, take proxies/groups/rules from incoming
     merged = {}
-    if preserve_router_blocks:
-        for key in ROUTER_INFRA_KEYS:
-            if key in current:
-                merged[key] = copy.deepcopy(current[key])
-                preserved.append(key)
-    else:
-        for key in ROUTER_INFRA_KEYS:
-            if key in incoming:
-                merged[key] = copy.deepcopy(incoming[key])
-            elif key in current and key in ("external-controller", "listeners"):
-                merged[key] = copy.deepcopy(current[key])
-                preserved.append(key)
-
-    # Copy VPN payload sections from incoming (fallback to current if absent in incoming)
     for key in ("proxies", "proxy-providers", "proxy-groups", "rule-providers", "rules"):
         if key in incoming and incoming[key]:
             merged[key] = copy.deepcopy(incoming[key])
@@ -425,10 +724,32 @@ def _merge_configs(
         if k not in merged and k not in ROUTER_INFRA_KEYS:
             merged[k] = copy.deepcopy(v)
 
+    if preserve_router_blocks:
+        merged, applied, _ = _apply_overlay(merged, overlay, override_infra=True)
+        # Reorder keys cleanly so router infra sits at top of YAML
+        ordered: dict[str, Any] = {}
+        for k in ROUTER_INFRA_KEYS:
+            if k in merged and k != "listeners":
+                ordered[k] = merged[k]
+        for k, v in merged.items():
+            if k not in ordered and k != "listeners":
+                ordered[k] = v
+        if "listeners" in merged:
+            ordered["listeners"] = merged["listeners"]
+        merged = ordered
+        preserved = applied + [p for p in preserved if p not in applied]
+    else:
+        for key in ROUTER_INFRA_KEYS:
+            if key in incoming:
+                merged[key] = copy.deepcopy(incoming[key])
+            elif key in current and key in ("external-controller", "listeners"):
+                merged[key] = copy.deepcopy(current[key])
+                preserved.append(key)
+
     return _fix_listener_targets(merged), preserved
 
 
-def _fix_listener_targets(cfg: dict[str, Any]) -> dict[str, Any]:
+def _fix_listener_targets(cfg: dict[str, Any], preferred_group: str | None = None) -> dict[str, Any]:
     """Ensure listeners (e.g. stasuck-llm) point to an existing proxy group after config swap."""
     listeners = cfg.get("listeners")
     if not isinstance(listeners, list):
@@ -444,11 +765,15 @@ def _fix_listener_targets(cfg: dict[str, Any]) -> dict[str, Any]:
         if isinstance(p, dict) and p.get("name")
     ]
     valid_targets = set(groups) | set(proxies) | BUILTIN_PROXIES
-    preferred_group = groups[0] if groups else (proxies[0] if proxies else "DIRECT")
+    target_default = (
+        preferred_group
+        if (preferred_group and preferred_group in valid_targets)
+        else detect_main_proxy_group(cfg)
+    )
     for lst in listeners:
         if isinstance(lst, dict) and lst.get("proxy"):
             if lst["proxy"] not in valid_targets:
-                lst["proxy"] = preferred_group
+                lst["proxy"] = target_default
     return cfg
 
 
@@ -555,6 +880,9 @@ async def preview_config_update(
         if isinstance(g, dict)
     ]
 
+    rules_list = [str(r) for r in (merged.get("rules") or [])]
+    main_group = detect_main_proxy_group(merged)
+
     return {
         "valid": valid,
         "detected_format": detected_format,
@@ -569,12 +897,26 @@ async def preview_config_update(
             "removed": removed[:40],
             "groups": groups,
             "preserved": preserved,
+            "main_group": main_group,
             "has_tun": bool((merged.get("tun") or {}).get("enable")),
             "has_listeners": bool(merged.get("listeners")),
+            "has_github_direct": any("api.github.com,DIRECT" in r for r in rules_list),
+            "detron_rules_count": sum(1 for r in rules_list if "detron.ru," in r),
             "controller": merged.get("external-controller", ""),
         },
         "yaml": rendered_yaml,
     }
+
+
+async def _tunnel_ready_connections(metrics_url: str = "http://127.0.0.1:20249/ready") -> int:
+    try:
+        async with httpx.AsyncClient(timeout=2.5) as client:
+            r = await client.get(metrics_url)
+            if r.status_code != 200:
+                return 0
+            return int((r.json() or {}).get("readyConnections") or 0)
+    except Exception:
+        return 0
 
 
 def _create_backup() -> str:
@@ -639,11 +981,16 @@ async def _reload_mihomo(force_restart: bool = False) -> tuple[bool, str]:
     )
 
 
-async def apply_validated_yaml(yaml_text: str, force_restart: bool = False) -> dict[str, Any]:
+async def apply_validated_yaml(
+    yaml_text: str,
+    force_restart: bool = False,
+    auto_rollback: bool = True,
+) -> dict[str, Any]:
     valid, check_output = await validate_mihomo_yaml(yaml_text)
     if not valid:
         raise ValueError(f"Конфиг не прошёл проверку mihomo -t:\n{check_output}")
 
+    was_tunnel_up = (await _tunnel_ready_connections()) >= 1 if auto_rollback else False
     backup_name = _create_backup()
     tmp = settings.MIHOMO_CONFIG.with_suffix(".yaml.tmp")
     tmp.write_text(yaml_text, encoding="utf-8")
@@ -654,12 +1001,47 @@ async def apply_validated_yaml(yaml_text: str, force_restart: bool = False) -> d
     os.replace(tmp, settings.MIHOMO_CONFIG)
 
     reloaded, reload_msg = await _reload_mihomo(force_restart=force_restart)
+
+    if auto_rollback and was_tunnel_up:
+        recovered = False
+        for attempt in range(11):
+            await asyncio.sleep(2.0)
+            if (await _tunnel_ready_connections()) >= 1:
+                recovered = True
+                break
+        if not recovered:
+            backup_path = _backups_dir() / backup_name
+            if backup_path.is_file():
+                rb_tmp = settings.MIHOMO_CONFIG.with_suffix(".yaml.rb")
+                rb_tmp.write_bytes(backup_path.read_bytes())
+                try:
+                    os.chmod(rb_tmp, 0o600)
+                except OSError:
+                    pass
+                os.replace(rb_tmp, settings.MIHOMO_CONFIG)
+                await _reload_mihomo(force_restart=True)
+            raise ValueError(
+                f"Новый конфиг оборвал Cloudflare туннель на 22 сек — выполнен автооткат к бэкапу {backup_name}."
+            )
+
     return {
         "ok": reloaded,
         "backup": backup_name,
         "message": reload_msg,
         "check_output": check_output,
     }
+
+
+async def apply_overlay_to_current() -> dict[str, Any]:
+    """Re-apply mihomo_overlay.yaml onto current live /etc/mihomo/config.yaml safely."""
+    current, _ = _load_current_config()
+    overlay = load_or_init_overlay(current)
+    merged, applied, main_group = _apply_overlay(copy.deepcopy(current), overlay, override_infra=True)
+    rendered = _dump_yaml(merged)
+    res = await apply_validated_yaml(rendered, force_restart=False, auto_rollback=True)
+    res["applied"] = applied
+    res["main_group"] = main_group
+    return res
 
 
 def list_backups() -> list[dict[str, Any]]:

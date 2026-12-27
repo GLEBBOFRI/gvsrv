@@ -102,6 +102,11 @@ class Settings:
             or "gvsrv-endpoint.json"
         )
         self.GITHUB_TOKEN: str = os.getenv("GITHUB_TOKEN", "").strip()
+        self.RESCUE_GIST_ID: str = os.getenv("RESCUE_GIST_ID", "").strip()
+        self.RESCUE_SECRET: str = os.getenv("RESCUE_SECRET", "").strip()
+        self.MIHOMO_OVERLAY: Path = Path(
+            os.getenv("MIHOMO_OVERLAY", str(self.DATA_DIR / "mihomo_overlay.yaml"))
+        )
 
         self.DATA_DIR.mkdir(parents=True, exist_ok=True)
         self._ensure_session_secret()
@@ -159,6 +164,10 @@ class Settings:
             self.AUTH_PASSWORD_HASH = value
         elif key == "AUTH_USER":
             self.AUTH_USER = value
+        elif key == "RESCUE_SECRET":
+            self.RESCUE_SECRET = value
+        elif key == "RESCUE_GIST_ID":
+            self.RESCUE_GIST_ID = value
 
 
 settings = Settings()
