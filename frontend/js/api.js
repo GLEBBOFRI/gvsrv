@@ -146,7 +146,7 @@
     return null;
   }
 
-  const NAMED_API_URL = 'https://api.gvsrv.detron.ru';
+  const NAMED_API_URL = 'https://gvsrv-api.detron.ru';
 
   function isSelfHostedOrigin() {
     const h = window.location.hostname;
@@ -155,7 +155,7 @@
       h === '127.0.0.1' ||
       h === 'localhost' ||
       h.endsWith('.trycloudflare.com') ||
-      h === 'api.gvsrv.detron.ru'
+      h === 'gvsrv-api.detron.ru'
     );
   }
 

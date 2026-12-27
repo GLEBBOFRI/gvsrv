@@ -167,7 +167,7 @@ def write_tunnel_file(tunnel_url: str) -> None:
 
 def run_named_once(cf_bin: str) -> None:
     """Run persistent Cloudflare Named Tunnel over HTTP/2 (serves api.gvsrv.detron.ru + study.detron.ru)."""
-    api_url = PUBLIC_API_URL or "https://api.gvsrv.detron.ru"
+    api_url = PUBLIC_API_URL or "https://gvsrv-api.detron.ru"
     cmd = [
         cf_bin,
         "tunnel",
