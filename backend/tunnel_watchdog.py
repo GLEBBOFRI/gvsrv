@@ -165,9 +165,22 @@ def write_tunnel_file(tunnel_url: str) -> None:
     os.replace(tmp, TUNNEL_URL_FILE)
 
 
+def cf_ready(metrics_addr: str = "127.0.0.1:20249") -> int:
+    try:
+        req = urllib.request.Request(f"http://{metrics_addr}/ready")
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            if resp.status != 200:
+                return 0
+            data = json.loads(resp.read().decode("utf-8"))
+            return int(data.get("readyConnections") or 0)
+    except Exception:
+        return 0
+
+
 def run_named_once(cf_bin: str) -> None:
-    """Run persistent Cloudflare Named Tunnel over HTTP/2 (serves api.gvsrv.detron.ru + study.detron.ru)."""
+    """Run persistent Cloudflare Named Tunnel over HTTP/2 (serves gvsrv-api.detron.ru + study.detron.ru)."""
     api_url = PUBLIC_API_URL or "https://gvsrv-api.detron.ru"
+    metrics_addr = "127.0.0.1:20249"
     cmd = [
         cf_bin,
         "tunnel",
@@ -176,6 +189,8 @@ def run_named_once(cf_bin: str) -> None:
         CF_PROTOCOL,
         "--edge-ip-version",
         "4",
+        "--metrics",
+        metrics_addr,
         "run",
         "--token-file",
         str(TUNNEL_TOKEN_FILE),
@@ -198,33 +213,34 @@ def run_named_once(cf_bin: str) -> None:
     def _drain() -> None:
         assert proc.stdout is not None
         for raw_line in proc.stdout:
-            if "Registered tunnel connection" in raw_line or "ERR" in raw_line:
-                log(raw_line.strip()[:220])
+            if "Registered tunnel connection" in raw_line or "ERR" in raw_line or "Updated to new configuration" in raw_line:
+                log(raw_line.strip()[:260])
 
     reader = threading.Thread(target=_drain, daemon=True)
     reader.start()
 
-    last_check = time.time() - HEALTH_INTERVAL + 8
+    start_ts = time.time()
+    last_check = time.time()
     failed_checks = 0
     try:
         while proc.poll() is None and not _stop_event.is_set() and not _rotate_event.is_set():
             time.sleep(1.0)
             now = time.time()
-            if not synced and now - last_check >= 6:
+            if not synced and now - start_ts >= 6:
                 synced = update_gist(api_url)
             if now - last_check >= HEALTH_INTERVAL:
                 last_check = now
-                if http_health(api_url, timeout=10.0):
+                conns = cf_ready(metrics_addr)
+                if conns >= 1:
                     if failed_checks > 0:
-                        log("Named tunnel health recovered.")
+                        log(f"Named tunnel recovered ({conns} active connections).")
                     failed_checks = 0
                 else:
-                    if http_health(TARGET_URL, timeout=4.0):
-                        failed_checks += 1
-                        log(f"Named tunnel health check failed ({failed_checks}/{MAX_FAILED_CHECKS}).")
-                        if failed_checks >= MAX_FAILED_CHECKS:
-                            log("Named tunnel unresponsive; restarting cloudflared...")
-                            break
+                    failed_checks += 1
+                    log(f"Named tunnel readyConnections=0 ({failed_checks}/{MAX_FAILED_CHECKS}).")
+                    if failed_checks >= MAX_FAILED_CHECKS:
+                        log("Named tunnel lost all edge connections; restarting cloudflared...")
+                        break
     finally:
         if _rotate_event.is_set():
             log("Manual tunnel restart requested.")
