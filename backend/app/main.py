@@ -524,6 +524,7 @@ async def api_rescue_secret(body: RescueSecretBody, _: dict[str, Any] = AuthDep)
     if len(secret_val) < 8:
         raise HTTPException(status_code=400, detail="Rescue-пароль должен быть не короче 8 символов.")
     settings.update_env_var("RESCUE_SECRET", secret_val)
+    await asyncio.to_thread(rescue_mod.publish_ready_status)
     return {
         "ok": True,
         "message": "Rescue-пароль сохранён на роутере (действует сразу без перезапуска).",

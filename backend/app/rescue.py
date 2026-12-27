@@ -233,6 +233,29 @@ def _now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def publish_ready_status(message: str = "Rescue-пароль задан — аварийный канал полностью готов к работе.") -> bool:
+    gist_id = _read_env_value("RESCUE_GIST_ID", settings.RESCUE_GIST_ID)
+    token = _read_env_value("GITHUB_TOKEN", settings.GITHUB_TOKEN)
+    if not gist_id or not token:
+        return False
+    obj = {
+        "state": "ready",
+        "updated_at": _now_iso(),
+        "host": socket.gethostname(),
+        "message": message,
+    }
+    ok = _patch_rescue_gist(
+        gist_id,
+        token,
+        {RESCUE_STATUS_FILE: {"content": json.dumps(obj, ensure_ascii=False, indent=2)}},
+    )
+    if ok:
+        state = load_rescue_state()
+        state["last_status"] = obj
+        save_rescue_state(state)
+    return ok
+
+
 def _cf_ready_sync(metrics_addr: str = "127.0.0.1:20249") -> int:
     try:
         req = urllib.request.Request(f"http://{metrics_addr}/ready")

@@ -296,10 +296,17 @@
           );
           return st;
         }
-        const cls = st.state === 'ok' ? 'ok' : st.state === 'error' ? 'err' : 'pending';
+        const cls =
+          st.state === 'ok' || st.state === 'ready'
+            ? 'ok'
+            : st.state === 'error'
+            ? 'err'
+            : 'pending';
         const title =
           st.state === 'ok'
             ? '✓ Роутер выполнил команду'
+            : st.state === 'ready'
+            ? '✓ Аварийный канал готов'
             : st.state === 'error'
             ? '✕ Ошибка на роутере'
             : st.state === 'applying'
