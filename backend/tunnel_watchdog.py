@@ -177,10 +177,55 @@ def cf_ready(metrics_addr: str = "127.0.0.1:20249") -> int:
         return 0
 
 
+def _cleanup_stale_gvsrv_cloudflared(metrics_addr: str) -> None:
+    """Terminate only an orphaned cloudflared owned by gvsrv (matching our metrics addr & token file)."""
+    token_marker = str(TUNNEL_TOKEN_FILE)
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return
+    stale_pids: list[int] = []
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == os.getpid():
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        cmdline = raw.replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+        if "cloudflared" in cmdline and metrics_addr in cmdline and token_marker in cmdline:
+            stale_pids.append(pid)
+    for pid in stale_pids:
+        log(f"Stopping orphaned gvsrv cloudflared pid={pid} holding {metrics_addr}")
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    if stale_pids:
+        deadline = time.time() + 4.0
+        while time.time() < deadline:
+            alive = [p for p in stale_pids if (proc_root / str(p)).exists()]
+            if not alive:
+                break
+            time.sleep(0.2)
+        for pid in stale_pids:
+            if (proc_root / str(pid)).exists():
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        time.sleep(0.2)
+
+
 def run_named_once(cf_bin: str) -> None:
-    """Run persistent Cloudflare Named Tunnel over HTTP/2 (serves gvsrv-api.detron.ru + study.detron.ru)."""
+    """Run persistent Cloudflare Named Tunnel (serves gvsrv-api.detron.ru + study.detron.ru)."""
     api_url = PUBLIC_API_URL or "https://gvsrv-api.detron.ru"
     metrics_addr = "127.0.0.1:20249"
+    _cleanup_stale_gvsrv_cloudflared(metrics_addr)
     cmd = [
         cf_bin,
         "tunnel",
@@ -224,7 +269,9 @@ def run_named_once(cf_bin: str) -> None:
     failed_checks = 0
     try:
         while proc.poll() is None and not _stop_event.is_set() and not _rotate_event.is_set():
-            time.sleep(1.0)
+            _stop_event.wait(1.0)
+            if _stop_event.is_set() or _rotate_event.is_set():
+                break
             now = time.time()
             if not synced and now - start_ts >= 6:
                 synced = update_gist(api_url)
@@ -248,11 +295,11 @@ def run_named_once(cf_bin: str) -> None:
         if proc.poll() is None:
             proc.terminate()
             try:
-                proc.wait(timeout=6)
+                proc.wait(timeout=3.5)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
-        reader.join(timeout=3)
+        reader.join(timeout=2)
 
 
 def run_quick_once(cf_bin: str) -> None:
