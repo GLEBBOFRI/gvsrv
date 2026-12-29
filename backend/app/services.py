@@ -29,7 +29,7 @@ CURATED_SERVICES: dict[str, dict[str, Any]] = {
     },
     "gvsrv-tunnel": {
         "title": "GV.srv Tunnel",
-        "desc": "Cloudflare Tunnel (gvsrv-api + study + home.detron.ru)",
+        "desc": "Cloudflare Tunnel (gvsrv-api + study + home + files.detron.ru)",
         "category": "apps",
         "tunnel_file": "/mnt/storage/apps/gvsrv/data/tunnel_url.txt",
         "protected": True,
@@ -45,6 +45,12 @@ CURATED_SERVICES: dict[str, dict[str, Any]] = {
         "desc": "Умный дом, Яндекс/Алиса и Wake-on-LAN ПК (home.detron.ru)",
         "category": "apps",
         "port": 8097,
+    },
+    "gvfiles": {
+        "title": "GV.files",
+        "desc": "Файловый менеджер и хранилище (files.detron.ru)",
+        "category": "apps",
+        "port": 8099,
     },
     "ghostlog": {
         "title": "GhostLog",
@@ -71,23 +77,11 @@ CURATED_SERVICES: dict[str, dict[str, Any]] = {
         "category": "apps",
         "port": 31415,
     },
-    "filebrowser": {
-        "title": "FileBrowser",
-        "desc": "Веб-доступ к файлам /mnt/storage",
-        "category": "apps",
-        "port": 8088,
-    },
     "ttyd": {
         "title": "ttyd",
         "desc": "Локальный веб-терминал на br-lan:7681",
         "category": "apps",
         "port": 7681,
-    },
-    "ksmbd": {
-        "title": "SMB / Samba (ksmbd)",
-        "desc": "Сетевая шара /mnt/storage/shared",
-        "category": "apps",
-        "port": 445,
     },
     "dnsmasq": {
         "title": "Dnsmasq",

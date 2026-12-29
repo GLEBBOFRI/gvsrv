@@ -348,7 +348,9 @@ DEFAULT_DNS_POLICIES: dict[str, list[str]] = {
 }
 
 DEFAULT_PINNED_RULES: list[str] = [
+    "SRC-IP-CIDR,192.168.1.10/32,DIRECT",
     "DOMAIN,api.github.com,DIRECT",
+    f"DOMAIN,files.detron.ru,{MAIN_PROXY_PLACEHOLDER}",
     f"DOMAIN,home.detron.ru,{MAIN_PROXY_PLACEHOLDER}",
     f"DOMAIN,study.detron.ru,{MAIN_PROXY_PLACEHOLDER}",
     f"DOMAIN,gvsrv-api.detron.ru,{MAIN_PROXY_PLACEHOLDER}",
@@ -419,6 +421,8 @@ def _rule_dedupe_key(rule: str) -> tuple[str, str] | None:
         "DOMAIN-KEYWORD",
         "IP-CIDR",
         "IP-CIDR6",
+        "SRC-IP-CIDR",
+        "SRC-IP-CIDR6",
         "DST-PORT",
         "PROCESS-NAME",
     ):
@@ -441,6 +445,11 @@ def _normalize_overlay(raw: dict[str, Any], seed_from: dict[str, Any] | None = N
             infra[key] = copy.deepcopy(src[key])
     if not infra.get("external-controller"):
         infra["external-controller"] = "0.0.0.0:9090"
+    if isinstance(infra.get("tun"), dict):
+        excl = list(infra["tun"].get("route-exclude-address") or [])
+        if "10.77.0.0/24" not in excl:
+            excl.append("10.77.0.0/24")
+        infra["tun"]["route-exclude-address"] = excl
 
     dns_policies: dict[str, list[str]] = {}
     raw_dp = raw.get("dns_policies")
